@@ -1,0 +1,38 @@
+# Kernel module build artifacts
+kernel/*.o
+kernel/*.ko
+kernel/*.ko.zst
+kernel/*.mod
+kernel/*.mod.c
+kernel/*.mod.o
+kernel/.*.cmd
+kernel/.tmp_versions/
+kernel/Module.symvers
+kernel/modules.order
+kernel/.module-common.o
+kernel/.module-common.o.cmd
+
+# Python
+__pycache__/
+*.pyc
+.venv
+venv/
+
+# Editor & IDE
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# System
+.DS_Store
+Thumbs.db
+
+# Logs & Environment (Critical for security)
+*.log
+.env
+
+# Test captures
+*.h264
+*.mp4

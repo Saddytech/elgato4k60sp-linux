@@ -1,0 +1,15 @@
+[Unit]
+Description=Elgato 4K60 S+ v4l2loopback bridge
+After=dev-video0.device
+Requires=dev-video0.device
+
+[Service]
+Type=simple
+ExecStartPre=/sbin/modprobe v4l2loopback video_nr=1 card_label="Elgato 4K60 S+" exclusive_caps=1
+ExecStart=/usr/bin/ffmpeg -hide_banner -loglevel warning -f v4l2 -input_format h264 -i /dev/video0 -pix_fmt yuv420p -f v4l2 /dev/video1
+ExecStop=/bin/kill -SIGTERM $MAINPID
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
