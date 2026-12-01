@@ -1,0 +1,4 @@
+# Optional: give the logged-in desktop user raw USB access to the
+# Elgato 4K60 S+ for the userspace fallback (tools/elgato-usb-preview.py).
+# Not needed when the kernel driver is used.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fd9", ATTR{idProduct}=="0068", TAG+="uaccess"

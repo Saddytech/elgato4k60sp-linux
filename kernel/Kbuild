@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += elgato_4k60sp.o
+elgato_4k60sp-y := elgato_core.o elgato_video.o elgato_audio.o
+
+# Feature probes against the target kernel's headers, so one source tree
+# builds from 5.15 to current mainline without kernel-version guessing.
+elgato_vb2_hdr := $(srctree)/include/media/videobuf2-core.h
+ccflags-y += $(shell grep -qs '(\*wait_prepare)' $(elgato_vb2_hdr) && echo -DELGATO_HAVE_VB2_WAIT_PREPARE)
+ccflags-y += $(shell grep -qs 'min_queued_buffers;' $(elgato_vb2_hdr) && echo -DELGATO_HAVE_MIN_QUEUED_BUFFERS)

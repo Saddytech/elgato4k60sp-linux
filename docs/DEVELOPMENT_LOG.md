@@ -315,3 +315,46 @@ A helper script `elgato_bridge.sh` manages the ffmpeg process.
            └─────┘  └──────┘  │Zoom   │
                                └───────┘
 ```
+
+---
+
+## 7. Driver rework (v0.3.0)
+
+The v0.2.0 driver no longer built on current kernels and had several
+latent bugs.  The protocol was re-examined on hardware first; the results
+are in [PROTOCOL.md](PROTOCOL.md).
+
+### Problems found and fixed
+
+| # | Problem | Fix |
+|---|---|---|
+| 1 | Did not compile on kernel >= 6.16: `vb2_ops.wait_prepare/wait_finish` were removed. | Kbuild probes the target kernel's headers (also for `min_queued_buffers` vs `min_buffers_needed` and `<linux/unaligned.h>`), so one tree builds from 5.15 to 7.x under DKMS. |
+| 2 | **Restarting a stream failed** (e.g. OBS changing a setting): after a stop the firmware NAKs control requests for ~3.5 s; the 2 s timeout aborted the transfer, and the 10x retry loop only handled `-EAGAIN`. Rapid aborted retries can crash the firmware. | 6 s control timeout, one retry after 1 s. Stop -> start now just blocks ~3 s and succeeds (verified back-to-back). |
+| 3 | **Use-after-free on unplug** while an application had the device open: `disconnect()` freed the device structure immediately (`video_device_release_empty`). | Lifetime tied to the `v4l2_device` refcount (and the ALSA card holds a reference); `vb2_video_unregister_device()`; URBs and hardware stopped under a lock with a `disconnected` flag. |
+| 4 | `start_streaming` failure returned buffers in `ERROR` state; vb2 requires `QUEUED`. | Fixed. |
+| 5 | Lost or short transfers silently misaligned the block parser; partial frames were delivered and decoded as garbage until the next IDR. | Staging buffer and magic resync; per-stream block counter continuity check (0 = frame start, wraps 255 -> 1); after any loss, frames are dropped until the next keyframe (at most 250 ms at the default GOP). |
+| 6 | Fixed 1080p only, no frame size / interval enumeration (OBS shows an empty resolution list). | `ENUM_FRAMESIZES` (720p, 1080p, 1440p, 2160p, all verified), `ENUM_FRAMEINTERVALS` from the HDMI input rate. |
+| 7 | No keyframe information for applications. | The frame header's flag byte marks IDRs; buffers carry `V4L2_BUF_FLAG_KEYFRAME` / `PFRAME`. |
+| 8 | Bitrate / GOP hard-coded. | `video_bitrate` and `video_gop_size` controls (applied at stream start, grabbed while streaming), module parameters for defaults. |
+| 9 | No input status. | Status interrupt endpoint (interface 1) parsed: HDMI format, HDR InfoFrame, no-signal; exposed via `ENUM_INPUT` status, `V4L2_CID_DV_RX_POWER_PRESENT`, `V4L2_EVENT_SOURCE_CHANGE`, and sysfs `signal`. |
+| 10 | Audio ignored. | ALSA capture device (S16_LE, 48 kHz, stereo) fed from the `0xC3` stream; shares the hardware stream with video by reference counting; lost blocks are replaced by silence to keep channel alignment. |
+| 11 | Bridge script hard-coded `/dev/video0` and forced `v4l2loopback video_nr=1`, colliding with webcams and OBS Virtual Camera. | Stable `/dev/elgato-4k60sp` udev symlink; bridge uses auto-numbered loopback devices and is opt-in. OBS reads the H.264 node directly, so no bridge is needed for the main use case. |
+| 12 | Card listed as a camera in browsers / call apps, HDMI audio could become the default microphone. | WirePlumber policy disables the PipeWire camera node and lowers the audio priority. |
+| 13 | No suspend/resume handling. | Stream stopped on suspend and re-initialised on resume. |
+
+`v4l2-compliance -s`: 57/57 passed, 0 warnings.
+
+### Lessons from probing
+
+* **Never experiment with property `0x0300`.** It changes the HDMI mode the
+  card advertises; the source renegotiated and the card ended up reporting
+  "no signal" on the capture path.
+* A burst of timed-out control transfers against the hung card left the
+  host controller's port (AMD Promontory 21, `xhci-pci-prom21`) stuck:
+  its PORTSC register kept reporting a connected high-speed device after the
+  card was physically unplugged, so no disconnect was ever reported.
+  Writing `1` then `0` to `/sys/bus/usb/devices/usbN/N-0:1.0/usbN-portM/disable`
+  cleared it without a reboot.
+* The analog 3.5 mm input is not part of the captured audio with the known
+  init sequence; this needs a Windows USB capture with the analog input
+  enabled.
