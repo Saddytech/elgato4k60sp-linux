@@ -1,0 +1,5 @@
+# Elgato Game Capture 4K60 S+ (0fd9:0068)
+#
+# Stable name for the H.264 capture node, independent of /dev/videoN
+# numbering (so it never collides with webcams or v4l2loopback devices).
+SUBSYSTEM=="video4linux", KERNEL=="video*", DRIVERS=="elgato_4k60sp", SYMLINK+="elgato-4k60sp", TAG+="systemd"

@@ -1,0 +1,20 @@
+# OPTIONAL: run the raw-video bridge whenever the card is present.
+#   sudo install -m755 scripts/elgato-bridge.sh /usr/local/bin/elgato-bridge
+#   sudo install -m644 scripts/elgato-bridge.service /etc/systemd/system/
+#   sudo systemctl enable elgato-bridge.service
+# It starts when the card appears and stops when it is unplugged.
+# Requires udev/70-elgato-4k60sp.rules (installed by scripts/install.sh).
+
+[Unit]
+Description=Elgato 4K60 S+ raw-video bridge (H.264 -> v4l2loopback)
+BindsTo=dev-elgato\x2d4k60sp.device
+After=dev-elgato\x2d4k60sp.device
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/elgato-bridge
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=dev-elgato\x2d4k60sp.device

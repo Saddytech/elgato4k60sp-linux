@@ -1,223 +1,227 @@
 # elgato4k60sp-linux
 
-**Unofficial Linux kernel driver for the Elgato Game Capture 4K60 S+**
+**Unofficial Linux driver for the Elgato Game Capture 4K60 S+ (USB `0fd9:0068`)**
 
-A V4L2 kernel module that enables the Elgato 4K60 S+ (USB `0fd9:0068`) on Linux. This device has no official Linux support — this driver was built from scratch by reverse-engineering the proprietary USB protocol.
+A V4L2 + ALSA kernel driver for the 4K60 S+, which has no official Linux
+support.  The card's hardware H.264 encoder output is exposed as a normal
+video capture device that OBS uses directly, and HDMI audio as an ALSA
+capture device.  Built by reverse-engineering the USB protocol
+([docs/PROTOCOL.md](docs/PROTOCOL.md)).
 
-> ⚠️ **Disclaimer**: This is an unofficial, community-developed driver. It is not affiliated with, endorsed by, or supported by Elgato/Corsair. Use at your own risk.
+> ⚠️ Unofficial, community-developed. Not affiliated with, endorsed or
+> supported by Elgato/Corsair. Use at your own risk.
 
 ## Features
 
-- ✅ **Kernel V4L2 driver** — registers `/dev/videoX`, works with any V4L2 application
-- ✅ **H.264 capture** — 1920×1080 @ 60fps, hardware-encoded H.264 High profile
-- ✅ **Works with ffplay/ffmpeg/mpv** — direct H.264 V4L2 capture
-- ✅ **Works with OBS, Cheese, Discord, Zoom** — via v4l2loopback bridge
-- ✅ **Userspace fallback** — `live_preview.py` for quick testing without the kernel module
-
-## Supported Device
+- **V4L2 H.264 capture**: 1280×720, 1920×1080, 2560×1440, 3840×2160 at the HDMI input frame rate (60 fps tested)
+- **Works in OBS out of the box**: "Video Capture Device (V4L2)", OBS decodes H.264 itself, no bridge needed
+- **Adjustable bitrate (2–140 Mbit/s) and keyframe interval** as V4L2 controls
+- **Keyframe-aware**: buffers flagged as key/P frames; after any data loss frames are held back until the next keyframe instead of showing corruption
+- **HDMI audio** as an ALSA capture device (48 kHz stereo)
+- **HDMI signal detection**: input resolution/rate, no-signal status, HDR InfoFrame, source-change events
+- **DKMS**: rebuilt automatically on kernel updates; loads automatically when the card is plugged in
+- **Doesn't masquerade as a webcam**: not offered as a camera to browsers or call apps, its audio never becomes the default microphone, no fixed `/dev/videoN` numbers
+- Hot-unplug safe, suspend/resume, `v4l2-compliance` clean (57/57)
 
 | Device | USB ID | Status |
-|--------|--------|--------|
-| Elgato Game Capture 4K60 S+ | `0fd9:0068` | ✅ Working |
-
-## Requirements
-
-- Linux kernel 5.15+ (tested on 6.18)
-- Kernel headers for your running kernel
-- `ffmpeg` (for the v4l2loopback bridge and direct capture)
-- `v4l2loopback-dkms` (for app compatibility — OBS, Cheese, Discord, etc.)
-- `python3` + `pyusb` (only for the userspace fallback script)
+|---|---|---|
+| Elgato Game Capture 4K60 S+ | `0fd9:0068` | ✅ video, ✅ HDMI audio, ❌ 3.5 mm analog input (see [limitations](#known-limitations)) |
 
 ## Installation
 
-### 1. Install dependencies
+### 1. Dependencies
 
 ```bash
 # Arch / EndeavourOS / Manjaro
-sudo pacman -S linux-headers v4l2loopback-dkms ffmpeg v4l-utils
+sudo pacman -S --needed dkms linux-headers v4l-utils ffmpeg
 
-# Ubuntu / Debian
-sudo apt install linux-headers-$(uname -r) v4l2loopback-dkms ffmpeg v4l-utils
+# Debian / Ubuntu
+sudo apt install dkms linux-headers-$(uname -r) v4l-utils ffmpeg
 
 # Fedora
-sudo dnf install kernel-devel v4l2loopback ffmpeg v4l-utils
+sudo dnf install dkms kernel-devel v4l-utils ffmpeg
 ```
 
-### 2. Build the kernel module
+Kernel 5.15 or newer (tested up to 7.3).
+
+### 2. Install
 
 ```bash
-git clone https://github.com/Saddytech/elgato4k60sp-linux.git
+git clone https://github.com/Fearvel/elgato4k60sp-linux.git
 cd elgato4k60sp-linux
-make -C kernel
+sudo make install
+systemctl --user restart wireplumber   # once, as your normal user
 ```
 
-### 3. Load the driver
+`make install` registers the driver with DKMS, installs the udev rule
+(`/dev/elgato-4k60sp`), the WirePlumber policy and a commented
+`/etc/modprobe.d/elgato-4k60sp.conf`, and loads the driver.  From then on
+it loads by itself whenever the card is plugged in.
+
+Check:
 
 ```bash
-sudo insmod kernel/elgato_4k60sp.ko
+v4l2-ctl -d /dev/elgato-4k60sp --all
+cat /sys/bus/usb/drivers/elgato_4k60sp/*:*.0/signal   # e.g. 1920x1080@60 audio=48000Hz/2ch/16bit
 ```
 
-You should see `/dev/video0` appear (or the next available number). Check with:
-```bash
-v4l2-ctl --list-devices
-```
+Uninstall with `sudo make uninstall`.
 
-### 4. Test the capture
+## Using it with OBS
 
-```bash
-# Record 5 seconds to a file
-sudo v4l2-ctl -d /dev/video0 --stream-mmap --stream-count=300 --stream-to=test.h264
+1. **Sources → + → Video Capture Device (V4L2)**
+2. Device: **Elgato 4K60 S+**
+3. Video format: **H.264**, pick a resolution (720p … 2160p)
+4. Audio: **Sources → + → Audio Input Capture (PipeWire/PulseAudio)** → *Elgato 4K60 S+ HDMI*
 
-# Verify the file
-ffprobe test.h264
+Notes:
+- Starting the stream takes ~1.5 s.  Restarting right after a stop
+  (e.g. changing a setting in OBS) takes up to ~5 s because the card's
+  firmware is busy for ~3.5 s after stopping.  That's expected.
+- Bitrate and keyframe interval show up as controls (`video_bitrate`,
+  `video_gop_size`).  They apply the next time the stream starts and are
+  locked while streaming.  The default (42.7 Mbit/s, keyframe every 15
+  frames) is what the Windows software uses.
 
-# Live playback (from a graphical terminal)
-sudo ffplay -fflags nobuffer -flags low_delay -framedrop -f v4l2 -input_format h264 -i /dev/video0
-```
-
-## Using with OBS, Cheese, Discord, etc.
-
-Most applications expect raw video (YUYV/NV12), not H.264. The **v4l2loopback bridge** decodes H.264 into raw video for universal app compatibility.
-
-### Start the bridge
+## Other applications
 
 ```bash
-sudo ./elgato_bridge.sh start
+# low-latency preview
+ffplay -fflags nobuffer -flags low_delay -f v4l2 -input_format h264 -video_size 1920x1080 -i /dev/elgato-4k60sp
+
+# record video + audio without re-encoding the video
+ffmpeg -f v4l2 -input_format h264 -video_size 1920x1080 -i /dev/elgato-4k60sp \
+       -f alsa -i hw:CARD=Elgato4K60SP -c:v copy -c:a aac capture.mkv
+
+# 4K at 80 Mbit/s
+v4l2-ctl -d /dev/elgato-4k60sp -c video_bitrate=80000000
+ffmpeg -f v4l2 -input_format h264 -video_size 3840x2160 -i /dev/elgato-4k60sp -c copy 4k.mkv
 ```
 
-This creates `/dev/video1` named "Elgato 4K60 S+" that any app can use:
-- **OBS**: Add "Video Capture Device (V4L2)" → select "Elgato 4K60 S+"
-- **Cheese**: Opens automatically
-- **Discord/Zoom**: Select "Elgato 4K60 S+" as camera
+### Why it is not listed as a camera
 
-### Stop the bridge
+The card is a capture device.  The WirePlumber policy
+([wireplumber/51-elgato-4k60sp.conf](wireplumber/51-elgato-4k60sp.conf))
+hides it from PipeWire's camera list, which is what browsers, Discord and
+call apps use, and gives its audio input the lowest priority so it is never
+picked as your default microphone.  It is still available to select
+manually.  Apps that open V4L2 directly (OBS, ffmpeg, mpv) are not
+affected.  Install with `scripts/install.sh --no-wireplumber` if you *want*
+camera apps to see it.
+
+### Optional: raw video for webcam-style apps
+
+Apps that can't decode H.264 can use the opt-in bridge, which decodes into
+a v4l2loopback device named "Elgato 4K60 S+ (raw)".  This device *is*
+visible to camera apps, which is its purpose.
 
 ```bash
-sudo ./elgato_bridge.sh stop
+sudo pacman -S v4l2loopback-dkms   # or your distro's package
+sudo scripts/elgato-bridge.sh      # Ctrl+C to stop
 ```
 
-## Architecture
+To run it automatically whenever the card is connected, see the comments in
+[scripts/elgato-bridge.service](scripts/elgato-bridge.service).  It costs
+a full H.264 decode on the CPU and adds latency, so don't use it for OBS.
 
-```
-┌─────────────────┐
-│  HDMI Source     │
-│  (Console/PC)   │
-└───────┬─────────┘
-        │ HDMI
-┌───────▼─────────┐
-│  Elgato 4K60 S+ │  Hardware H.264 encoder
-│  (USB 0fd9:0068)│
-└───────┬─────────┘
-        │ USB 3.0 Bulk (proprietary block protocol)
-┌───────▼─────────┐
-│  elgato_4k60sp  │  Kernel driver
-│  /dev/video0    │  V4L2_PIX_FMT_H264
-└───────┬─────────┘
-        │
-   ┌────┴──────────────────┐
-   │                       │
-   ▼                       ▼
-┌────────┐   ┌──────────────────────┐
-│ ffplay │   │ elgato_bridge.sh     │
-│ ffmpeg │   │ (ffmpeg → v4l2loopback)│
-│ (direct)│  └──────────┬───────────┘
-└────────┘              │ raw yuv420p
-               ┌────────▼───────────┐
-               │ /dev/video1        │
-               │ "Elgato 4K60 S+"   │
-               └────────┬───────────┘
-                        │
-              ┌─────────┼──────────┐
-              ▼         ▼          ▼
-            OBS     Cheese    Discord/Zoom
-```
+## Configuration
 
-## Persistence (Survive Reboots)
+Module parameters (`/etc/modprobe.d/elgato-4k60sp.conf`):
 
-### Auto-load the kernel module
+| Parameter | Default | Meaning |
+|---|---|---|
+| `bitrate_kbps` | 42743 | default bitrate (2000–140000) |
+| `gop` | 15 | default keyframe interval in frames (1–255) |
+| `audio` | 1 | register the ALSA HDMI audio device |
+| `video_nr` | -1 | fixed `/dev/videoN` number |
+| `num_urbs` | 32 | bulk transfers in flight (2–64) |
 
-```bash
-# Copy to kernel module directory
-sudo mkdir -p /lib/modules/$(uname -r)/extra
-sudo cp kernel/elgato_4k60sp.ko /lib/modules/$(uname -r)/extra/
-sudo depmod -a
-
-# Load at boot
-echo "elgato_4k60sp" | sudo tee /etc/modules-load.d/elgato_4k60sp.conf
-
-# Load v4l2loopback at boot
-echo "v4l2loopback" | sudo tee /etc/modules-load.d/v4l2loopback.conf
-echo 'options v4l2loopback video_nr=1 card_label="Elgato 4K60 S+" exclusive_caps=1' | \
-    sudo tee /etc/modprobe.d/v4l2loopback.conf
-```
-
-### Auto-start the bridge (systemd)
-
-```bash
-sudo cp elgato-bridge.service /etc/systemd/system/
-sudo systemctl enable --now elgato-bridge
-```
-
-## Userspace Fallback
-
-If you don't want to use the kernel module, `live_preview.py` streams directly using pyusb:
-
-```bash
-pip install pyusb
-sudo python3 live_preview.py
-```
-
-This opens an ffplay window with live video. Useful for testing without building the kernel module.
+sysfs (`/sys/bus/usb/drivers/elgato_4k60sp/<intf>/`): `signal` (HDMI
+input), `stats` (frames, drops by reason, resyncs, USB errors).
+`v4l2-ctl -d /dev/elgato-4k60sp --log-status` prints the same to the kernel log.
 
 ## Troubleshooting
 
-### Device not found after loading module
-Check if the device is connected and recognized:
+**`rmmod: Module elgato_4k60sp is in use`**: PipeWire keeps the sound
+card's control device open.  Use `sudo scripts/reload.sh`, which unbinds
+the device first.
+
+**Black picture / nothing arrives**: check `signal` in sysfs.  `no signal`
+means the card doesn't see an HDMI source; check the source's output mode
+(the capture input needs a mode the card supports; passthrough may still
+show a picture).
+
+**Stuck USB port** (the card was unplugged but `lsusb` still lists it, or
+it doesn't come back when plugged in): the host controller's port state can
+get stuck after the card's firmware hangs.  Reset just that port (find it
+with `lsusb -t`, e.g. bus 6 port 7):
+
 ```bash
-lsusb -d 0fd9:0068
+P=/sys/bus/usb/devices/usb6/6-0:1.0/usb6-port7/disable
+echo 1 | sudo tee $P; sleep 2; echo 0 | sudo tee $P
 ```
 
-### URBs fail with -71 (EPROTO)
-The xHCI endpoint state may be corrupted. Reset the USB device:
+**Frame drops**: `stats` tells you why.  `drop_nobuf` means the application
+didn't return buffers fast enough.  `drop_corrupt` / `resync` / `urb_errors`
+point at USB problems; prefer a rear USB 3 port with a short cable.
+
+## Known limitations
+
+- **3.5 mm analog audio input is not captured.**  Only HDMI-embedded audio
+  is.  The command that mixes in the analog input is still unknown (needs a
+  USB capture from the Windows software with the analog input enabled).
+- The frame rate follows the HDMI input; the encoder can't change it.
+- Restart latency of up to ~5 s (firmware limitation, see above).
+- HDR sources are detected (`signal` shows `hdr`); whether/how the encoder
+  tone-maps is untested.
+
+## Userspace fallback
+
+[tools/elgato-usb-preview.py](tools/elgato-usb-preview.py) streams via
+libusb without the kernel driver (it temporarily detaches it).  It is
+useful for testing and as a readable protocol reference.
+
 ```bash
-# Find device path
-ls /sys/bus/usb/devices/ | grep -E "^[0-9]+-[0-9]+"
-# Reset (adjust path for your system)
-echo 0 | sudo tee /sys/bus/usb/devices/6-1/authorized
-sleep 1
-echo 1 | sudo tee /sys/bus/usb/devices/6-1/authorized
+pip install pyusb
+sudo python3 tools/elgato-usb-preview.py               # live preview with ffplay
+sudo python3 tools/elgato-usb-preview.py -s 3840x2160 -o capture.h264
 ```
 
-### Black screen in OBS (direct H.264 source)
-Use the v4l2loopback bridge instead — see "Using with OBS" above.
+To run it without sudo, install
+[udev/71-elgato-4k60sp-usbfs.rules](udev/71-elgato-4k60sp-usbfs.rules)
+(or `scripts/install.sh --usbfs-access`).
 
-### Module needs rebuilding after kernel update
-Rebuild the module against the new kernel headers:
+## Development
+
 ```bash
-make -C kernel clean
-make -C kernel
-sudo insmod kernel/elgato_4k60sp.ko
+make                 # build kernel/elgato_4k60sp.ko for the running kernel
+sudo make reload     # unload whatever is loaded, load the fresh build
+v4l2-compliance -d /dev/elgato-4k60sp -s
 ```
 
-Consider using DKMS for automatic rebuilds on kernel updates.
-
-## Files
-
-| File | Description |
-|------|-------------|
-| `kernel/elgato_4k60sp.c` | V4L2 kernel driver (~870 lines) |
-| `kernel/Makefile` | Kernel module build system |
-| `elgato_bridge.sh` | v4l2loopback bridge script (H.264 → raw YUV) |
-| `elgato-bridge.service` | systemd service for auto-starting the bridge |
-| `live_preview.py` | Userspace streaming fallback (pyusb + ffplay) |
-| `docs/DEVELOPMENT_LOG.md` | Detailed development report with all problems and fixes |
+| Path | Contents |
+|---|---|
+| `kernel/elgato_core.c` | USB probe/disconnect, hardware control, stream parser, status endpoint, PM, sysfs |
+| `kernel/elgato_video.c` | V4L2 node, controls, videobuf2, frame assembly |
+| `kernel/elgato_audio.c` | ALSA PCM capture |
+| `kernel/Kbuild` | module build with kernel-header feature probes |
+| `dkms.conf` | DKMS package definition |
+| `scripts/` | install / uninstall / reload, optional raw-video bridge |
+| `udev/`, `wireplumber/`, `modprobe.d/` | system integration |
+| `tools/elgato-usb-preview.py` | userspace fallback |
+| `docs/PROTOCOL.md` | USB protocol reference |
+| `docs/DEVELOPMENT_LOG.md` | development history, problems and fixes |
+| `CHANGELOG.md` | release notes |
+| `CLAUDE.md` | guidance for AI coding agents (build/test, hardware safety rules, conventions) |
 
 ## License
 
-GPL-2.0 — see [LICENSE](LICENSE)
+GPL-2.0, see [LICENSE](LICENSE).
+
+Copyright (C) 2026 Saddytech
+Copyright (C) 2026 fearvel
 
 ## Acknowledgments
 
-- Protocol reverse-engineered from USB packet captures of the Windows driver
-- Built with the Linux V4L2 and USB subsystem APIs
+- Original protocol work and driver by Saddytech, from USB captures of the Windows driver
 - v4l2loopback by [@umlaeute](https://github.com/umlaeute/v4l2loopback)
